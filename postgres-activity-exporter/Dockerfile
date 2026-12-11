@@ -10,4 +10,14 @@ EXPOSE 9187
 CMD ["--extend.query-path=/etc/postgres-exporter/mb-activity-queries.yaml", \
      "--disable-default-metrics", \
      "--disable-settings-metrics", \
+     "--no-collector.database", \
+     "--no-collector.locks", \
+     "--no-collector.replication", \
+     "--no-collector.replication_slot", \
+     "--no-collector.roles", \
+     "--no-collector.stat_bgwriter", \
+     "--no-collector.stat_database", \
+     "--no-collector.stat_user_tables", \
+     "--no-collector.statio_user_tables", \
+     "--no-collector.wal", \
      "--web.listen-address=:9187"]
