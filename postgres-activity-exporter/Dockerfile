@@ -4,3 +4,10 @@ FROM quay.io/prometheuscommunity/postgres-exporter@sha256:9fca39a4307092387b7de8
 COPY --chown=nobody:nobody mb-activity-queries.yaml /etc/postgres-exporter/mb-activity-queries.yaml
 
 EXPOSE 9187
+
+# ENTRYPOINT is /bin/postgres_exporter in the upstream image. The DSN comes from the
+# Railway service variable DATA_SOURCE_NAME (references Timescale.MB_PG_ACTIVITY_EXPORTER_PASSWORD).
+CMD ["--extend.query-path=/etc/postgres-exporter/mb-activity-queries.yaml", \
+     "--disable-default-metrics", \
+     "--disable-settings-metrics", \
+     "--web.listen-address=:9187"]
