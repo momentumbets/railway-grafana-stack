@@ -1,0 +1,251 @@
+# pg_stat_activity / pg_locks collector for the UX and Database Health alerts.
+#
+# Owner:        mb-stack (this file is canonical source).
+# Consumed by:  prometheus-community/postgres_exporter, verified against the
+#               v0.17.1 user-queries format (top-level namespace key, `query`,
+#               `master`, `cache_seconds`, `metrics` with usage LABEL/GAUGE;
+#               metric name = "<namespace>_<column>"), started with
+#               --extend.query-path pointing at this file.
+# Scrape job:   job="mb-pg-activity", exactly ONE target. The alert rules pin
+#               that job label and join health per (job, instance, db_server);
+#               they do not broadcast one target's health to another.
+# Runtime:      ONE dedicated exporter instance per PostgreSQL cluster.
+#               It must not run alongside the API replicas: every replica
+#               sampling pg_stat_activity would duplicate the same global rows.
+# Failure mode: each namespace below is executed independently. One failing
+#               namespace leaves its own series absent and raises
+#               pg_exporter_last_scrape_error; the other namespaces still
+#               publish. A fresh mb_pg_activity_sample_timestamp_seconds is
+#               therefore NOT proof that the whole collector succeeded.
+# PostgreSQL:   >= 12 (14+ additionally provides pg_locks.waitstart, which is
+#               the only source used for lock wait age).
+# Cadence:      Prometheus scrape_interval 30s; cache_seconds below keeps the
+#               SQL to at most one execution per ~25s, so two scrapes can never
+#               overlap on the same statement.
+# Timeout:      statement_timeout=2000ms, lock_timeout=200ms set on the
+#               exporter DSN (see README.md). A sample that cannot complete in
+#               2s is dropped, not stretched.
+# Privileges:   the exporter role needs pg_read_all_stats (or superuser) to see
+#               other backends' state/query_start/xact_start. Without it
+#               PostgreSQL silently returns NULLs, which is why
+#               mb_pg_activity_sample_visibility_ok is published and every
+#               activity alert is gated on it. Granting that role is a DBA
+#               action and is deliberately NOT performed by this repository.
+#
+# Metric names are "<key>_<column>", e.g. mb_pg_activity_sessions.
+# Label values are bounded on purpose: no SQL text, no PIDs, no user ids, no
+# raw application_name. Unknown roles/applications collapse into "other".
+
+mb_pg_activity:
+  # One row per database x session-state class x role class x application class.
+  # Only client backends: autovacuum, walwriter and other background workers
+  # are not user-path pressure and must not raise interactive alerts.
+  query: |
+    SELECT
+      coalesce(nullif(current_setting('cluster_name', true), ''), inet_server_addr()::text, 'unknown') AS db_server,
+      coalesce(a.datname, 'none') AS datname,
+      CASE a.state
+        WHEN 'active' THEN 'active'
+        WHEN 'idle' THEN 'idle'
+        WHEN 'idle in transaction' THEN 'idle_in_transaction'
+        WHEN 'idle in transaction (aborted)' THEN 'idle_in_transaction_aborted'
+        WHEN 'fastpath function call' THEN 'other'
+        WHEN 'disabled' THEN 'other'
+        ELSE 'unknown'
+      END AS state,
+      CASE
+        WHEN a.usename IS NULL THEN 'none'
+        WHEN a.usename IN ('postgres', 'rdsadmin', 'supabase_admin') THEN 'admin'
+        WHEN a.usename LIKE '%repl%' THEN 'replication'
+        WHEN a.usename LIKE '%report%' OR a.usename LIKE '%readonly%' OR a.usename LIKE '%analytic%' THEN 'reporting'
+        WHEN a.usename LIKE '%migrat%' OR a.usename LIKE '%maint%' THEN 'maintenance'
+        WHEN a.usename LIKE 'mb%' THEN 'app'
+        ELSE 'other'
+      END AS role_class,
+      CASE
+        WHEN a.application_name IS NULL OR a.application_name = '' THEN 'none'
+        WHEN a.application_name IN (
+          'mb-migration-0137-recovery',
+          'mb-migration-0137-orphan-repair',
+          'mb-criteria-engine-replay'
+        ) THEN 'maintenance'
+        WHEN a.application_name = 'mb-activity-collector' THEN 'collector'
+        WHEN a.application_name IN ('psql', 'pgAdmin 4', 'DBeaver', 'TablePlus', 'DataGrip') THEN 'interactive'
+        WHEN a.application_name = 'mb-app' THEN 'mb-app'
+        WHEN a.application_name = 'mb-stack-client' THEN 'mb-stack-client'
+        WHEN a.application_name = 'mb-stack-unknown-service' THEN 'mb-stack-unknown-service'
+        ELSE 'other'
+      END AS app_class,
+      count(*)::float AS sessions,
+      coalesce(
+        max(extract(epoch FROM (now() - a.query_start)))
+          FILTER (WHERE a.state = 'active' AND a.query_start IS NOT NULL),
+        0
+      )::float AS max_query_age_seconds,
+      coalesce(
+        max(extract(epoch FROM (now() - a.xact_start)))
+          FILTER (WHERE a.xact_start IS NOT NULL),
+        0
+      )::float AS max_xact_age_seconds
+    FROM pg_stat_activity a
+    WHERE a.backend_type = 'client backend'
+      AND a.pid <> pg_backend_pid()
+    GROUP BY 1, 2, 3, 4, 5
+  master: true
+  cache_seconds: 25
+  metrics:
+    - db_server:
+        usage: "LABEL"
+        description: "PostgreSQL cluster identity (cluster_name, else server address, else unknown)"
+    - datname:
+        usage: "LABEL"
+        description: "Database the sessions are connected to"
+    - state:
+        usage: "LABEL"
+        description: "Bounded pg_stat_activity state class: active, idle, idle_in_transaction, idle_in_transaction_aborted, other, unknown"
+    - role_class:
+        usage: "LABEL"
+        description: "Bounded role class: app, reporting, maintenance, admin, replication, other, none"
+    - app_class:
+        usage: "LABEL"
+        description: "Bounded application_name class: known mb-* pool names, maintenance, collector, interactive, other, none"
+    - sessions:
+        usage: "GAUGE"
+        description: "Client backends in this state/role/application class"
+    - max_query_age_seconds:
+        usage: "GAUGE"
+        description: "Oldest now() - query_start among active backends in this class; 0 when none are active"
+    - max_xact_age_seconds:
+        usage: "GAUGE"
+        description: "Oldest now() - xact_start among backends in this class with an open transaction; 0 when none"
+
+mb_pg_locks:
+  # Waiters, blockers and (only where PostgreSQL provides it) real lock wait
+  # age. Query age is never substituted for wait age: when waitstart is not
+  # available the age is reported as unavailable instead.
+  #
+  # Every database with client backends publishes a row, including a row with
+  # waiters = 0. A healthy database must report zero rather than disappear:
+  # a vanished series is indistinguishable from a failed scrape, and the
+  # alerts would turn healthy silence into NoData.
+  query: |
+    WITH client_backends AS (
+      SELECT
+        a.pid,
+        coalesce(a.datname, 'none') AS datname,
+        (a.wait_event_type = 'Lock') AS blocked,
+        CASE
+          WHEN a.wait_event_type = 'Lock' THEN pg_blocking_pids(a.pid)
+          ELSE '{}'::int[]
+        END AS blocker_pids,
+        CASE
+          WHEN a.wait_event_type = 'Lock' THEN (
+            SELECT min((to_jsonb(l) ->> 'waitstart')::timestamptz)
+            FROM pg_locks l
+            WHERE l.pid = a.pid AND NOT l.granted
+          )
+        END AS wait_start
+      FROM pg_stat_activity a
+      WHERE a.backend_type = 'client backend'
+        AND a.pid <> pg_backend_pid()
+    )
+    SELECT
+      coalesce(nullif(current_setting('cluster_name', true), ''), inet_server_addr()::text, 'unknown') AS db_server,
+      c.datname AS datname,
+      (count(*) FILTER (WHERE c.blocked))::float AS waiters,
+      coalesce((
+        SELECT count(DISTINCT p)
+        FROM client_backends c2, unnest(c2.blocker_pids) AS p
+        WHERE c2.datname = c.datname
+      ), 0)::float AS blockers,
+      (count(*) FILTER (WHERE c.wait_start IS NOT NULL) > 0)::int::float AS wait_age_available,
+      coalesce(max(extract(epoch FROM (now() - c.wait_start))), 0)::float AS max_wait_age_seconds
+    FROM client_backends c
+    GROUP BY 1, 2
+  master: true
+  cache_seconds: 25
+  metrics:
+    - db_server:
+        usage: "LABEL"
+        description: "PostgreSQL cluster identity"
+    - datname:
+        usage: "LABEL"
+        description: "Database the blocked sessions are connected to"
+    - waiters:
+        usage: "GAUGE"
+        description: "Client backends currently waiting on a lock"
+    - blockers:
+        usage: "GAUGE"
+        description: "Distinct sessions holding the locks those waiters need"
+    - wait_age_available:
+        usage: "GAUGE"
+        description: "1 when pg_locks.waitstart provided a real wait-start timestamp (PostgreSQL 14+), 0 when wait age is unavailable"
+    - max_wait_age_seconds:
+        usage: "GAUGE"
+        description: "Oldest now() - pg_locks.waitstart; only meaningful while wait_age_available is 1"
+
+mb_pg_connections:
+  # Server-wide connection slot usage. One row per cluster so the ratio can be
+  # computed without mixing per-database gauges.
+  query: |
+    SELECT
+      coalesce(nullif(current_setting('cluster_name', true), ''), inet_server_addr()::text, 'unknown') AS db_server,
+      (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')::float AS used,
+      (
+        current_setting('max_connections')::int
+        - current_setting('superuser_reserved_connections')::int
+      )::float AS "limit"
+  master: true
+  cache_seconds: 25
+  metrics:
+    - db_server:
+        usage: "LABEL"
+        description: "PostgreSQL cluster identity"
+    - used:
+        usage: "GAUGE"
+        description: "Client backends currently connected to the cluster"
+    - limit:
+        usage: "GAUGE"
+        description: "max_connections minus superuser_reserved_connections"
+
+mb_pg_activity_sample:
+  # Collector self-report for THIS namespace only. Freshness comes from the
+  # database clock at sample time, so a cached or failed scrape ages out
+  # instead of looking healthy.
+  #
+  # Scope warning: postgres_exporter runs each namespace independently. A fresh
+  # timestamp here proves only that this query succeeded; mb_pg_activity,
+  # mb_pg_locks or mb_pg_connections can still have failed. Namespace failures
+  # raise pg_exporter_last_scrape_error, and the alert rules additionally check
+  # per-target presence of the other namespaces. Never read this timestamp as
+  # whole-collector success.
+  query: |
+    SELECT
+      coalesce(nullif(current_setting('cluster_name', true), ''), inet_server_addr()::text, 'unknown') AS db_server,
+      extract(epoch FROM now())::float AS timestamp_seconds,
+      (
+        current_setting('is_superuser') = 'on'
+        OR pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')
+      )::int::float AS visibility_ok,
+      (
+        SELECT count(*)
+        FROM pg_stat_activity
+        WHERE backend_type = 'client backend'
+          AND pid <> pg_backend_pid()
+          AND state IS NULL
+      )::float AS hidden_sessions
+  master: true
+  cache_seconds: 25
+  metrics:
+    - db_server:
+        usage: "LABEL"
+        description: "PostgreSQL cluster identity"
+    - timestamp_seconds:
+        usage: "GAUGE"
+        description: "Unix time of this sample taken from the database clock; drives the staleness alert"
+    - visibility_ok:
+        usage: "GAUGE"
+        description: "1 when the collector role is superuser or a member of pg_read_all_stats; 0 means activity metrics are blind and must not be read as healthy"
+    - hidden_sessions:
+        usage: "GAUGE"
+        description: "Client backends whose state the collector role cannot read; a non-zero value with visibility_ok=1 means a narrower grant than expected"

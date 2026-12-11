@@ -6,6 +6,13 @@ scrape_configs:
     static_configs:
       - targets: ['localhost:9090']
 
+  # Exactly one private collector target; alert rules in mb-stack pin this job.
+  - job_name: 'mb-pg-activity'
+    scrape_interval: 30s
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ['mb-pg-activity-exporter.railway.internal:9187']
+
   # - job_name: 'example_api'
   #   scheme: http
   #   static_configs:
