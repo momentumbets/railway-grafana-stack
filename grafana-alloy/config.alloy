@@ -1,6 +1,9 @@
 
 // V5 uses private AAAA discovery: one metrics target per replica.
 // Worker must listen on IPv6 runtime PORT 8080. Capture remains disabled.
+// One job per shard (v5-shadow-worker-shard-N, N=0..7). Parked shards
+// (V5_SHADOW_WORKER_ENABLED=false) exit at boot, so they show up=0 or no
+// target until enabled; the mb-stack shard-missing alerts gate on live capture.
 discovery.dns "v5_shadow_shard_0" {
   names = ["v5-shadow-worker-shard-0.railway.internal"]
   type = "AAAA"
@@ -12,6 +15,125 @@ prometheus.scrape "v5_shadow_shard_0" {
   targets = discovery.dns.v5_shadow_shard_0.targets
   forward_to = [prometheus.relabel.filter_metrics.receiver]
   job_name = "v5-shadow-worker-shard-0"
+  metrics_path = "/metrics"
+  scrape_interval = "60s"
+  scrape_timeout = "10s"
+  sample_limit = 500
+}
+
+discovery.dns "v5_shadow_shard_1" {
+  names = ["v5-shadow-worker-shard-1.railway.internal"]
+  type = "AAAA"
+  port = 8080
+  refresh_interval = "30s"
+}
+
+prometheus.scrape "v5_shadow_shard_1" {
+  targets = discovery.dns.v5_shadow_shard_1.targets
+  forward_to = [prometheus.relabel.filter_metrics.receiver]
+  job_name = "v5-shadow-worker-shard-1"
+  metrics_path = "/metrics"
+  scrape_interval = "60s"
+  scrape_timeout = "10s"
+  sample_limit = 500
+}
+
+discovery.dns "v5_shadow_shard_2" {
+  names = ["v5-shadow-worker-shard-2.railway.internal"]
+  type = "AAAA"
+  port = 8080
+  refresh_interval = "30s"
+}
+
+prometheus.scrape "v5_shadow_shard_2" {
+  targets = discovery.dns.v5_shadow_shard_2.targets
+  forward_to = [prometheus.relabel.filter_metrics.receiver]
+  job_name = "v5-shadow-worker-shard-2"
+  metrics_path = "/metrics"
+  scrape_interval = "60s"
+  scrape_timeout = "10s"
+  sample_limit = 500
+}
+
+discovery.dns "v5_shadow_shard_3" {
+  names = ["v5-shadow-worker-shard-3.railway.internal"]
+  type = "AAAA"
+  port = 8080
+  refresh_interval = "30s"
+}
+
+prometheus.scrape "v5_shadow_shard_3" {
+  targets = discovery.dns.v5_shadow_shard_3.targets
+  forward_to = [prometheus.relabel.filter_metrics.receiver]
+  job_name = "v5-shadow-worker-shard-3"
+  metrics_path = "/metrics"
+  scrape_interval = "60s"
+  scrape_timeout = "10s"
+  sample_limit = 500
+}
+
+discovery.dns "v5_shadow_shard_4" {
+  names = ["v5-shadow-worker-shard-4.railway.internal"]
+  type = "AAAA"
+  port = 8080
+  refresh_interval = "30s"
+}
+
+prometheus.scrape "v5_shadow_shard_4" {
+  targets = discovery.dns.v5_shadow_shard_4.targets
+  forward_to = [prometheus.relabel.filter_metrics.receiver]
+  job_name = "v5-shadow-worker-shard-4"
+  metrics_path = "/metrics"
+  scrape_interval = "60s"
+  scrape_timeout = "10s"
+  sample_limit = 500
+}
+
+discovery.dns "v5_shadow_shard_5" {
+  names = ["v5-shadow-worker-shard-5.railway.internal"]
+  type = "AAAA"
+  port = 8080
+  refresh_interval = "30s"
+}
+
+prometheus.scrape "v5_shadow_shard_5" {
+  targets = discovery.dns.v5_shadow_shard_5.targets
+  forward_to = [prometheus.relabel.filter_metrics.receiver]
+  job_name = "v5-shadow-worker-shard-5"
+  metrics_path = "/metrics"
+  scrape_interval = "60s"
+  scrape_timeout = "10s"
+  sample_limit = 500
+}
+
+discovery.dns "v5_shadow_shard_6" {
+  names = ["v5-shadow-worker-shard-6.railway.internal"]
+  type = "AAAA"
+  port = 8080
+  refresh_interval = "30s"
+}
+
+prometheus.scrape "v5_shadow_shard_6" {
+  targets = discovery.dns.v5_shadow_shard_6.targets
+  forward_to = [prometheus.relabel.filter_metrics.receiver]
+  job_name = "v5-shadow-worker-shard-6"
+  metrics_path = "/metrics"
+  scrape_interval = "60s"
+  scrape_timeout = "10s"
+  sample_limit = 500
+}
+
+discovery.dns "v5_shadow_shard_7" {
+  names = ["v5-shadow-worker-shard-7.railway.internal"]
+  type = "AAAA"
+  port = 8080
+  refresh_interval = "30s"
+}
+
+prometheus.scrape "v5_shadow_shard_7" {
+  targets = discovery.dns.v5_shadow_shard_7.targets
+  forward_to = [prometheus.relabel.filter_metrics.receiver]
+  job_name = "v5-shadow-worker-shard-7"
   metrics_path = "/metrics"
   scrape_interval = "60s"
   scrape_timeout = "10s"
